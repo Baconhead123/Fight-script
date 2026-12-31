@@ -53,13 +53,15 @@ end
 
 local KILL_BACK, KILL_UP = 1.8, 2 -- 扑打时离假人脸的距离/高度
 local hero = false
+local heroLow = false -- 低空版少侠
+local LOW_SCALE = 0.2 -- 低空高度比例，越小飞得越低
 local sword = false
 local smash = false
 local gunMode = false
 local finisher = 0 -- 0=关
 local FINISHERS = {"粉碎重拳", "大风车", "天降重击", "锁喉踢头", "疯狂打脸", "终极连招",
 	"来回抡摔", "旋风飞踢", "瞬影冲刺", "空中抛接",
-	"龙卷升天", "地面拖行", "雷霆裁决", "气功冲击波", "KJ模式", "格斗模式", "少侠处决"}
+	"龙卷升天", "地面拖行", "雷霆裁决", "气功冲击波", "KJ模式", "格斗模式", "少侠处决", "终极决战"}
 local KJ_FALL_SPEED = 0.5 -- 散架动画倍速，越小越慢
 local KJ_DIST = 3.5       -- 两人距离
 local KJ_PUSH = 140       -- 击飞距离
@@ -532,7 +534,6 @@ local function play(target)
 			return move(my, {{V, base}}, 0.14)
 		end
 
-		if finisher == 17 then
 			-- 完整播完一段动画；直接加载不出来就按表情播
 			local function playFull(name)
 				stopAnims(A)
@@ -573,6 +574,299 @@ local function play(target)
 				return true
 			end
 
+		-- 走到头边，连播三段处决
+		local function executeOn()
+			-- 走到头边，连播三段处决
+			V.lockLift = V.lift
+			local head = V.model.Head.Position
+			local back = (A.cf.Position - head) * Vector3.new(1, 0, 1)
+			back = back.Magnitude > 0.1 and back.Unit or -F
+			local at = Vector3.new(head.X, O.Y + A.h + EXEC_UP, head.Z) + back * EXEC_DIST
+			local goal = CFrame.lookAt(at, at - back)
+			if not walk(my, A, goal, 1) then return end
+			camDir = back:Cross(up)
+			for _, name in ipairs({"exec1", "exec2", "exec3"}) do
+				-- 第二段动画自带前移，先往后退；第三段回到原位
+				A.cf = name == "exec2"
+					and (goal + back * EXEC2_BACK) * CFrame.Angles(math.rad(-EXEC2_PITCH), 0, 0)
+					or goal
+				if not playFull(name) then return end
+			end
+			return true
+		end
+
+		if finisher == 18 then
+			local function flat(v, d)
+				v = v * Vector3.new(1, 0, 1)
+				return v.Magnitude > 0.1 and v.Unit or d or F
+			end
+			local function face(p, q) return CFrame.lookAt(p, p + flat(q - p)) end
+			local function ground(a, p) return Vector3.new(p.X, O.Y + a.h, p.Z) end
+			local function tilt(x, y, z) return CFrame.Angles(math.rad(x), math.rad(y or 0), math.rad(z or 0)) end
+			local function cam(angle) camDir = CFrame.Angles(0, math.rad(angle), 0):VectorToWorldSpace(S) end
+			local function ring(pos, size)
+				local r = Instance.new("Part")
+				r.Shape, r.Material = Enum.PartType.Ball, Enum.Material.ForceField
+				r.Anchored, r.CanCollide, r.CanQuery = true, false, false
+				r.Size, r.Position, r.Parent = Vector3.one, pos, folder
+				game:GetService("TweenService"):Create(r, TweenInfo.new(0.35),
+					{Size = Vector3.one * size, Transparency = 1}):Play()
+				Debris:AddItem(r, 0.4)
+			end
+			local function hitFx(a, size)
+				local p = a.model.Head.Position
+				impact(p)
+				ring(p, size or 6)
+			end
+			local function close(x, y, turn, dist)
+				local yp = ground(y, y.cf.Position)
+				local d = CFrame.Angles(0, math.rad(turn), 0):VectorToWorldSpace(flat(x.cf.Position - yp, -F))
+				local xp = ground(x, yp + d * (dist or 2.5))
+				anim(x, "walk")
+				return move(my, {{x, face(xp, yp)}, {y, face(yp, xp)}}, 0.14)
+			end
+			-- kind: hit / block / back / side / duck / flip
+			local function strike(x, y, name, kind, side)
+				local len = anim(x, name) or 0.6
+				if not wait_(my, name == "kick" and math.min(len * KICK_HIT, 0.45) or 0.13) then return false end
+				local base = y.cf
+				if kind == "back" then
+					if not move(my, {{y, base * CFrame.new(0, 0, 4) * tilt(25)}}, 0.1) then return false end
+				elseif kind == "side" then
+					if not move(my, {{y, base * CFrame.new(3.5 * side, 0, 0) * tilt(0, 0, -30 * side)}}, 0.1) then return false end
+				elseif kind == "duck" then
+					if not move(my, {{y, base * CFrame.new(0, -0.9, 0) * tilt(-65)}}, 0.09) then return false end
+				elseif kind == "flip" then
+					-- 空翻越过对手
+					local to = ground(y, x.cf.Position - x.cf.LookVector * 3.5)
+					local from, e = base.Position, 0
+					repeat
+						e += RunService.Heartbeat:Wait()
+						if not alive(my) then return false end
+						local k = math.min(e / 0.32, 1)
+						local p = from:Lerp(to, k) + up * math.sin(k * math.pi) * 6
+						y.cf = face(p, x.cf.Position) * tilt(360 * k)
+					until k >= 1
+					x.cf = face(x.cf.Position, to)
+				else
+					hitFx(y)
+					local push = kind == "block" and 0.8 or 1.8
+					local lean = kind == "block" and 8 or 30
+					if not move(my, {{y, base * CFrame.new(0, 0, push) * tilt(lean, 22 * side, 8 * side)}}, 0.07) then return false end
+				end
+				return move(my, {{y, face(ground(y, y.cf.Position), x.cf.Position)}}, 0.09)
+			end
+			local function rounds(list)
+				for i, r in ipairs(list) do
+					local x, y = A, V
+					if r[1] == 2 then x, y = V, A end
+					if not close(x, y, r[4]) then return false end
+					if not strike(x, y, r[2], r[3], i % 2 == 0 and 1 or -1) then return false end
+				end
+				return true
+			end
+			-- 弧线飞行
+			local function arc(a, goal, height, dur, spins)
+				local from, rot, e = a.cf.Position, a.cf.Rotation, 0
+				repeat
+					e += RunService.Heartbeat:Wait()
+					if not alive(my) then return false end
+					local k = math.min(e / dur, 1)
+					local p = from:Lerp(goal.Position, k) + up * math.sin(k * math.pi) * height
+					local r = spins and rot * tilt(360 * spins * k) or rot:Lerp(goal.Rotation, k)
+					a.cf = CFrame.new(p) * r
+				until k >= 1
+				a.cf = goal
+				return true
+			end
+
+			-- 第一幕：对峙、两次对冲
+			A.cf, V.cf = face(spot(A, -12), O), face(spot(V, 12), O)
+			anim(A, "idle") anim(V, "idle")
+			cam(0)
+			if not wait_(my, 2) then return end
+			for i = 1, 2 do
+				anim(A, "fly1") anim(V, "fly1")
+				if not move(my, {{A, stand(A, -1.4, F)}, {V, stand(V, 1.4, -F)}}, 0.18) then return end
+				anim(A, "combo") anim(V, "combo")
+				ring(O + up * A.h, 20)
+				impact(O + up * A.h, true)
+				if not wait_(my, 0.45) then return end
+				if not move(my, {{A, stand(A, -10, F)}, {V, stand(V, 10, -F)}}, 0.25) then return end
+				cam(i == 1 and 35 or -35)
+				if not wait_(my, 0.35) then return end
+			end
+
+			-- 第二幕：地面高速攻防
+			if not rounds({
+				{1,"punch","block",0}, {2,"punch","side",0}, {1,"kick","duck",30}, {2,"upper","back",0},
+				{1,"punch","hit",-50}, {1,"kick","block",0}, {2,"punch","hit",40}, {2,"kick","flip",0},
+				{1,"upper","side",60}, {2,"punch","duck",0}, {1,"kick","hit",-70}, {2,"hupper","flip",0},
+				{1,"punch","hit",0}, {1,"punch","hit",45},
+			}) then return end
+
+			-- 第三幕：假人反扑连打，玩家闪开后一脚扫飞
+			cam(-50)
+			if not close(V, A, 0, 2.4) then return end
+			anim(V, "combo")
+			for i = 1, 6 do
+				if not wait_(my, 0.13) then return end
+				hitFx(A, 4)
+				local step = V.cf.LookVector * 1.1
+				local base = A.cf
+				if not move(my, {{A, base * tilt(14, i % 2 == 0 and 16 or -16) + step}, {V, V.cf + step}}, 0.06) then return end
+				A.cf = base + step
+			end
+			if not strike(V, A, "upper", "side", 1) then return end
+			if not close(A, V, 40) then return end
+			local klen = anim(A, "kick") or 0.8
+			if not wait_(my, math.min(klen * KICK_HIT, 0.45)) then return end
+			hitFx(V, 16)
+			local away = flat(V.cf.Position - A.cf.Position)
+			local farPos = ground(V, V.cf.Position + away * 16)
+			if not arc(V, face(farPos, A.cf.Position), 5, 0.45, 2) then return end
+			impact(farPos, true)
+
+			-- 第四幕：追击升空
+			cam(20)
+			anim(A, "fly1")
+			if not arc(A, face(ground(A, farPos - away * 2.2), farPos), 3, 0.25) then return end
+			anim(A, "hupper")
+			if not wait_(my, 0.25) then return end
+			hitFx(V, 14)
+			local sky = O + up * 32
+			anim(V, "fly2")
+			if not arc(V, face(sky + F * 3, sky), 6, 0.4, 1) then return end
+			anim(A, "fly2")
+			if not arc(A, face(sky - F * 3, sky), 6, 0.35) then return end
+			if not wait_(my, 0.5) then return end
+
+			-- 空中多角度对撞
+			for i = 1, 9 do
+				local d = CFrame.Angles(0, math.rad(i * 110), 0):VectorToWorldSpace(F)
+				local c = sky + up * ((i % 3) * 4 - 4) + d * 5
+				anim(A, i % 2 == 0 and "fly1" or "fly2") anim(V, i % 2 == 0 and "fly2" or "fly1")
+				if not move(my, {{A, face(c - d * 1.4, c)}, {V, face(c + d * 1.4, c)}}, 0.16) then return end
+				local x, y = A, V
+				if i % 3 == 0 then x, y = V, A end
+				anim(x, ({"punch", "kick", "upper"})[i % 3 + 1])
+				if not wait_(my, 0.14) then return end
+				hitFx(y, 10)
+				if not move(my, {{y, y.cf * CFrame.new(0, 0, 5) * tilt(40, 20)}, {x, x.cf * CFrame.new(0, 0, 2)}}, 0.12) then return end
+				if i % 3 == 0 then cam(i * 30) end
+			end
+
+			-- 第五幕：上勾拳后从更高处砸下
+			cam(0)
+			anim(A, "fly1") anim(V, "idle")
+			if not move(my, {{V, face(sky + F * 2, sky)}, {A, face(sky - F * 0.5, sky + F * 2)}}, 0.3) then return end
+			anim(A, "hupper")
+			if not wait_(my, 0.3) then return end
+			hitFx(V, 16)
+			if not arc(V, face(sky + F * 2 + up * 16, sky) * tilt(60), 0, 0.35, 1) then return end
+			anim(A, "fly2")
+			if not arc(A, face(sky + up * 22, sky + F * 2 + up * 22), 0, 0.25) then return end
+			anim(A, "slam")
+			if not wait_(my, 0.2) then return end
+			hitFx(V, 14)
+			V.grounded = true
+			local crater = O + F * 4 + up * 0.8
+			if not move(my, {{V, CFrame.lookAt(crater, crater - F) * tilt(90)}}, 0.18) then return end
+			ring(crater, 36)
+			impact(crater, true)
+			anim(A, "fly1")
+			if not arc(A, face(ground(A, O + F * 1), crater), 4, 0.4) then return end
+			if not wait_(my, 0.8) then return end
+
+			-- 第六幕：抓头砸地
+			V.grounded = false
+			anim(V, "idle")
+			local standing = ground(V, O + F * 4)
+			if not move(my, {{V, face(standing, A.cf.Position)}}, 0.3) then return end
+			local headOff = V.root.CFrame:PointToObjectSpace(V.model.Head.Position)
+			local function holding(y, pitch)
+				local p = O + F * 3.2
+				local rot = CFrame.lookAt(p, p - F).Rotation * tilt(pitch)
+				return rot + (p + up * y - rot:VectorToWorldSpace(headOff))
+			end
+			local upright = stand(A, 1, F)
+			local bent = (upright + up * -1.3) * tilt(-50)
+			cam(25)
+			local _, grab = anim(A, "grab")
+			if grab then grab.Looped = true end
+			if not move(my, {{A, upright}, {V, holding(A.h + 1.3, -20)}}, 0.35) then return end
+			if not wait_(my, 0.6) then return end
+			for i = 1, 6 do
+				if i == 6 and not wait_(my, 0.6) then return end
+				if not move(my, {{A, bent}, {V, holding(0.6, -88)}}, 0.1) then return end
+				local p = O + F * 3.2 + up * 0.4
+				impact(p, i == 6)
+				ring(p, i == 6 and 30 or 9)
+				if not wait_(my, 0.08) then return end
+				if i < 6 and not move(my, {{A, upright}, {V, holding(A.h + 1.3, -20)}}, 0.18) then return end
+			end
+			if grab then grab.Looped = false end
+
+			-- 第七幕：假人挣扎起身做最后反击
+			cam(-30)
+			if not move(my, {{A, stand(A, -5, F)}}, 0.3) then return end
+			anim(A, "idle")
+			if not wait_(my, 1) then return end
+			if not move(my, {{V, face(ground(V, O + F * 5), A.cf.Position)}}, 0.8) then return end
+			if not rounds({
+				{2,"combo","side",0}, {2,"kick","duck",35}, {2,"hupper","flip",0}, {1,"kick","hit",0},
+				{2,"punch","block",-30}, {1,"upper","hit",30}, {1,"punch","hit",-60}, {1,"kick","hit",60},
+			}) then return end
+
+			-- 终结连打：越打越快，最后慢动作上勾拳
+			cam(0)
+			if not close(A, V, 0, 2.3) then return end
+			local _, combo = anim(A, "combo")
+			if combo then
+				combo.Looped = true
+				combo:AdjustSpeed(1.8)
+			end
+			for i = 1, 18 do
+				if not wait_(my, math.max(0.14 - i * 0.005, 0.05)) then return end
+				hitFx(V, 3 + i * 0.4)
+				local step = A.cf.LookVector * 0.3
+				local base = V.cf
+				if not move(my, {{V, base * tilt(16, i % 2 == 0 and 20 or -20) + step}, {A, A.cf + step}}, 0.04) then return end
+				V.cf = base + step
+			end
+			if combo then combo.Looped = false end
+			local _, last = anim(A, "hupper")
+			if last then last:AdjustSpeed(0.35) end
+			if not wait_(my, 0.8) then return end
+			if last then last:AdjustSpeed(1.5) end
+			if not wait_(my, 0.2) then return end
+			hitFx(V, 30)
+			impact(V.model.Head.Position, true)
+			away = flat(V.cf.Position - A.cf.Position)
+			local fallPos = ground(V, V.cf.Position + away * 9)
+			if not arc(V, face(fallPos, A.cf.Position), 9, 0.9) then return end
+
+			-- 击杀动画：倒下后三段处决
+			V.grounded = true
+			local flen, fall = anim(V, "hfall")
+			if fall then
+				task.delay(math.max(flen - 0.1, 0.1), function()
+					if alive(my) then fall:AdjustSpeed(0) end
+				end)
+			else
+				flen = 0.5
+				if not move(my, {{V, V.cf * CFrame.new(0, 0.7 - V.h, 0) * tilt(90)}}, 0.3) then return end
+			end
+			anim(A, "idle")
+			if not wait_(my, math.clamp(flen, 1, 3)) then return end
+			if not executeOn() then return end
+			die(V)
+			anim(A, "idle")
+			if wait_(my, 3) then cleanup(killed) end
+			return
+		end
+
+		if finisher == 17 then
 			-- 空中抓住，砸向地面
 			local high = O + up * 30
 			local ap, vp = high - F * 1.5, high + F * 1.5
@@ -602,22 +896,7 @@ local function play(target)
 			if not move(my, {{A, CFrame.lookAt(down, down + F)}}, 0.5) then return end
 			if not wait_(my, math.clamp(flen - 0.5, 0.3, 2.5)) then return end
 
-			-- 走到头边，连播三段处决
-			V.lockLift = V.lift
-			local head = V.model.Head.Position
-			local back = (A.cf.Position - head) * Vector3.new(1, 0, 1)
-			back = back.Magnitude > 0.1 and back.Unit or -F
-			local at = Vector3.new(head.X, O.Y + A.h + EXEC_UP, head.Z) + back * EXEC_DIST
-			local goal = CFrame.lookAt(at, at - back)
-			if not walk(my, A, goal, 1) then return end
-			camDir = back:Cross(up)
-			for _, name in ipairs({"exec1", "exec2", "exec3"}) do
-				-- 第二段动画自带前移，先往后退；第三段回到原位
-				A.cf = name == "exec2"
-					and (goal + back * EXEC2_BACK) * CFrame.Angles(math.rad(-EXEC2_PITCH), 0, 0)
-					or goal
-				if not playFull(name) then return end
-			end
+			if not executeOn() then return end
 			die(V)
 			anim(A, "idle")
 			if wait_(my, 3) then cleanup(killed) end
@@ -1400,8 +1679,13 @@ local function play(target)
 	end
 
 	if hero then
-		local up = Vector3.yAxis
-		local function air(x, y, z) return O + F * x + up * y + S * (z or 0) end
+		-- 低空版：招式里的上下移动按比例缩小
+		local up = Vector3.yAxis * (heroLow and LOW_SCALE or 1)
+		local function alt(y)
+			if heroLow and y > 6 then return 6 + (y - 6) * LOW_SCALE end
+			return math.max(y, 0)
+		end
+		local function air(x, y, z) return O + F * x + Vector3.yAxis * alt(y) + S * (z or 0) end
 		local function face(p, q) local d = Vector3.new(q.X - p.X, 0, q.Z - p.Z)
 			if d.Magnitude < 0.1 then d = F end
 			return CFrame.lookAt(p, p + d) end
@@ -1973,7 +2257,7 @@ side.CanvasSize, side.AutomaticCanvasSize = UDim2.new(), Enum.AutomaticSize.Y
 side.Parent = gui
 
 local effects = {
-	{"hero", "无敌少侠"}, {"sword", "挥剑模式"}, {"smash", "砸头模式"}, {"gun", "开枪模式"},
+	{"hero", "无敌少侠"}, {"low", "低空少侠"}, {"sword", "挥剑模式"}, {"smash", "砸头模式"}, {"gun", "开枪模式"},
 }
 for i, name in ipairs(FINISHERS) do
 	table.insert(effects, {i, name})
@@ -1983,7 +2267,8 @@ local current, effectButtons = nil, {}
 local function select(key)
 	cleanup()
 	current = current ~= key and key or nil -- 再点一次就关掉
-	hero, sword = current == "hero", current == "sword"
+	heroLow = current == "low"
+	hero, sword = current == "hero" or heroLow, current == "sword"
 	smash, gunMode = current == "smash", current == "gun"
 	finisher = type(current) == "number" and current or 0
 	for _, item in ipairs(effects) do
