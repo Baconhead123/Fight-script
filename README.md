@@ -64,6 +64,7 @@ local KJ_FALL_SPEED = 0.5 -- 散架动画倍速，越小越慢
 local KJ_DIST = 3.5       -- 两人距离
 local KJ_PUSH = 140       -- 击飞距离
 local EXEC_DIST = 1.8 -- 处决时离假人头的距离
+local EXEC2_BACK = 1.5 -- 第二段处决时向后退的距离
 local EXEC_UP = 0     -- 处决时高度微调
 local deathEnabled = true -- 演出结束后是否死亡
 local GUN_DIST = 14    -- 两人距离
@@ -610,6 +611,8 @@ local function play(target)
 			if not walk(my, A, goal, 1) then return end
 			camDir = back:Cross(up)
 			for _, name in ipairs({"exec1", "exec2", "exec3"}) do
+				-- 第二段动画自带前移，先往后退；第三段回到原位
+				A.cf = name == "exec2" and goal + back * EXEC2_BACK or goal
 				if not playFull(name) then return end
 			end
 			die(V)
