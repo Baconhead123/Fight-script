@@ -19,6 +19,9 @@ local ID = {
 	shoot   = 72650574575349, -- 开枪
 	kjdance = 139302979952874, -- KJ：跳舞（末尾挥拳）
 	kjfall  = 80829110700929, -- KJ：假人慢慢散架
+	exec1 = 93919545288760,   -- 无敌少侠处决一
+	exec2 = 136225300279527,  -- 处决二
+	exec3 = 122710814843710,  -- 处决三
 	grab  = 507770453,        -- 官方 point，暂代抓脖子
 	slam  = 522635514,        -- 官方挥砍，暂代下砸
 	punch = 522638767,        -- 官方突刺，暂代单拳
@@ -56,10 +59,12 @@ local gunMode = false
 local finisher = 0 -- 0=关
 local FINISHERS = {"粉碎重拳", "大风车", "天降重击", "锁喉踢头", "疯狂打脸", "终极连招",
 	"来回抡摔", "旋风飞踢", "瞬影冲刺", "空中抛接",
-	"龙卷升天", "地面拖行", "雷霆裁决", "气功冲击波", "KJ模式", "格斗模式"}
+	"龙卷升天", "地面拖行", "雷霆裁决", "气功冲击波", "KJ模式", "格斗模式", "少侠处决"}
 local KJ_FALL_SPEED = 0.5 -- 散架动画倍速，越小越慢
 local KJ_DIST = 3.5       -- 两人距离
 local KJ_PUSH = 140       -- 击飞距离
+local EXEC_DIST = 1.8 -- 处决时离假人头的距离
+local EXEC_UP = 0     -- 处决时高度微调
 local deathEnabled = true -- 演出结束后是否死亡
 local GUN_DIST = 14    -- 两人距离
 local GUN_HIT = 0.35   -- 子弹射出时刻（开枪动画进度 0~1）
@@ -523,6 +528,94 @@ local function play(target)
 			impact(head)
 			if not move(my, {{V, base * CFrame.new(0, 0, 0.8) * CFrame.Angles(math.rad(25), 0, 0)}}, 0.08) then return false end
 			return move(my, {{V, base}}, 0.14)
+		end
+
+		if finisher == 17 then
+			-- 完整播完一段动画；直接加载不出来就按表情播
+			local function playFull(name)
+				stopAnims(A)
+				local t = A.tracks[name]
+				if t then
+					t.Looped = false
+					t:Play(0.1)
+				end
+				local waited = 0
+				while t and t.Length <= 0 and waited < 1.5 do
+					waited += RunService.Heartbeat:Wait()
+					if not alive(my) then return false end
+				end
+				if not t or t.Length <= 0 then
+					local ok, success, track = pcall(function()
+						return A.hum:PlayEmoteAndGetAnimTrackById(ID[name])
+					end)
+					if not alive(my) then return false end
+					if not (ok and success and track) then
+						warn("处决动画播放失败：", name, ID[name])
+						return true
+					end
+					t = track
+					A.tracks[name .. "Emote"] = track
+				end
+				local e = 0
+				while true do
+					local dt = RunService.Heartbeat:Wait()
+					if not alive(my) then return false end
+					e += dt
+					if t.Length > 0 then
+						if t.TimePosition >= t.Length - 0.1 or (not t.IsPlaying and e > 0.3) or e > t.Length + 2 then break end
+					elseif e > 3 then
+						break
+					end
+				end
+				impact(V.model.Head.Position)
+				return true
+			end
+
+			-- 空中抓住，砸向地面
+			local high = O + up * 30
+			local ap, vp = high - F * 1.5, high + F * 1.5
+			A.cf, V.cf = stand(A, -3, F), stand(V, 1, -F)
+			if not wait_(my, 0.8) then return end
+			anim(A, "fly1")
+			if not move(my, {{A, CFrame.lookAt(ap, ap + F)}, {V, CFrame.lookAt(vp, vp - F)}}, 0.6) then return end
+			anim(A, "grab")
+			if not wait_(my, 0.8) then return end
+			anim(A, "slam")
+			V.grounded = true
+			local land = O + F * 3 + up * V.h
+			if not move(my, {{V, CFrame.lookAt(land, land - F)}}, 0.25) then return end
+			impact(O + F * 3 + up, true)
+			local flen, fall = anim(V, "hfall")
+			if fall then
+				task.delay(math.max(flen - 0.1, 0.1), function()
+					if alive(my) then fall:AdjustSpeed(0) end
+				end)
+			else
+				flen = 0.5
+				local p = O + F * 3 + up * 0.7
+				if not move(my, {{V, CFrame.lookAt(p, p - F) * CFrame.Angles(math.rad(90), 0, 0)}}, 0.3) then return end
+			end
+			anim(A, "idle")
+			local down = O - F * 2 + up * A.h
+			if not move(my, {{A, CFrame.lookAt(down, down + F)}}, 0.5) then return end
+			if not wait_(my, math.clamp(flen - 0.5, 0.3, 2.5)) then return end
+
+			-- 走到头边，连播三段处决
+			V.lockLift = V.lift
+			local head = V.model.Head.Position
+			local back = (A.cf.Position - head) * Vector3.new(1, 0, 1)
+			back = back.Magnitude > 0.1 and back.Unit or -F
+			local at = Vector3.new(head.X, O.Y + A.h + EXEC_UP, head.Z) + back * EXEC_DIST
+			local goal = CFrame.lookAt(at, at - back)
+			if not walk(my, A, goal, 1) then return end
+			camDir = back:Cross(up)
+			for _, name in ipairs({"exec1", "exec2", "exec3"}) do
+				if not playFull(name) then return end
+			end
+			die(V)
+			anim(A, "idle")
+			if wait_(my, 3) then cleanup(killed) end
+			return
 		end
 
 		if finisher == 16 then
